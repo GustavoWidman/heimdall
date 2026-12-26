@@ -16,6 +16,19 @@
         ];
         commands = [
           {
+            name = "demo";
+            help = "serve heimdall over a made-up life at http://127.0.0.1:7979";
+            command = ''
+              set -eu
+              cd "$PRJ_ROOT"
+              cargo build --release
+              cd web
+              bun install --frozen-lockfile
+              bun run build
+              exec bun scripts/demo.ts "$@"
+            '';
+          }
+          {
             name = "perf";
             help = "build the release server and the web app, then run web/scripts/perf.ts with the given flags";
             command = ''
