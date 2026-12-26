@@ -146,6 +146,7 @@ export class App {
 	#status = $state<SyncStatus>({ kind: 'idle', lastOk: null });
 	#waiting = $state(0);
 	#waitingSeq = 0;
+	#unsaved = $state(0);
 	#minute = $state(0);
 	readonly #subscribeNow = createSubscriber((update) => this.#timers.every(update, 1000));
 
@@ -220,7 +221,7 @@ export class App {
 		await Promise.all([replica.loadAll('task'), replica.loadAll('settings')]);
 		await Promise.all([app.#ensure(app.#todayKey), app.#ensure(addDays(app.#todayKey, -1))]);
 		app.#stop.push(app.#timers.every(() => app.#minute++, 60_000));
-		app.#stop.push(replica.onChange(() => app.#countWaiting()));
+		app.#stop.push(replica.onWrite(() => app.#countWaiting()));
 		app.#countWaiting();
 		app.#sync.start();
 		return app;
@@ -247,9 +248,18 @@ export class App {
 		return this.#waiting;
 	}
 
+	/**
+	 * Changes this device's storage refuses to take, as when it is full. They are tried again
+	 * every few seconds, and gone if the app closes before one lands.
+	 */
+	get unsaved(): number {
+		return this.#unsaved;
+	}
+
 	/** Recount the outbox. A later count always wins over an earlier one still in flight. */
 	#countWaiting(): void {
 		const seq = ++this.#waitingSeq;
+		this.#unsaved = this.#replica.unsaved;
 		void this.#replica.waiting().then(
 			(n) => {
 				if (seq === this.#waitingSeq) this.#waiting = n;
@@ -447,10 +457,14 @@ export class App {
 		return this.#sync.login(password);
 	}
 
-	/** Ends the session; the next sync round sees it and reports needs-login. */
+	/**
+	 * Ends the session; the next sync round sees it and reports needs-login. Throws when the
+	 * server is out of reach, since only it can end a session.
+	 */
 	async logout(): Promise<void> {
 		const { fetch, base = '' } = this.#deps.sync;
-		await fetch(`${base}/api/logout`, { method: 'POST', credentials: 'same-origin' });
+		const res = await fetch(`${base}/api/logout`, { method: 'POST', credentials: 'same-origin' });
+		if (!res.ok) throw new Error(`the server answered ${res.status} to a sign-out`);
 		await this.#sync.wake();
 	}
 
@@ -488,15 +502,20 @@ function randomId(): string {
 	return crypto.randomUUID().replaceAll('-', '');
 }
 
+function channel(name: string): BroadcastChannel | null {
+	return typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : null;
+}
+
 /** The app wired to this browser: IndexedDB, fetch, live events, tab election, and timers. */
 export function openApp(): Promise<App> {
 	return App.open({
 		deviceZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 		newId: randomId,
-		channel: typeof BroadcastChannel === 'function' ? new BroadcastChannel('heimdall') : null,
+		channel: channel('heimdall'),
 		sync: {
 			fetch: (input, init) => fetch(input, init),
 			live: (url) => new EventSource(url, { withCredentials: true }),
+			session: channel('heimdall-session'),
 			locks: typeof navigator !== 'undefined' ? (navigator.locks ?? null) : null,
 			events: typeof window !== 'undefined' ? window : null,
 			isVisible: () => document.visibilityState === 'visible'

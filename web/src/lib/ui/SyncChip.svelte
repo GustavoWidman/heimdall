@@ -1,6 +1,6 @@
 <!--
 	Where sync stands, shown only when it needs a look: signed out, or the server out of
-	reach. Counts the changes still waiting on this device. Quiet while sync is on and the
+	reach, or this device's storage refusing changes. Counts the changes still waiting on this device. Quiet while sync is on and the
 	server answers, since anything waiting then goes out within moments.
 -->
 <script lang="ts">
@@ -11,6 +11,12 @@
 
 	const chip = $derived.by(() => {
 		const n = app.waiting;
+		if (app.unsaved > 0) {
+			return {
+				href: `${resolve('/settings')}#s-sync`,
+				text: `storage is full or failing · ${app.unsaved} not saved`
+			};
+		}
 		switch (app.sync.kind) {
 			case 'needs-login':
 				return {

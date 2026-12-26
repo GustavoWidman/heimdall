@@ -28,6 +28,8 @@ export type ReplicaOptions = {
 	readonly invalidate?: Invalidate;
 	/** Other tabs of this device, or null to run alone. */
 	readonly channel?: BroadcastChannel | null;
+	/** How long to wait before saving refused writes again. */
+	readonly retryMs?: number;
 };
 
 /** Ranges hold ids (strings) or indexed `at` values (numbers), never a mix. */
@@ -56,6 +58,12 @@ export class Replica {
 	readonly #keyRanges = new Map<Kind, Range[]>();
 	readonly #indexRanges = new Map<Kind, Range[]>();
 	readonly #listeners = new Set<() => void>();
+	readonly #writeListeners = new Set<() => void>();
+	readonly #retryMs: number;
+	/** Local ops IndexedDB refused so far. They live in the mirror and are tried again. */
+	#unsaved: Op[] = [];
+	#retry: ReturnType<typeof setTimeout> | undefined;
+	#closed = false;
 	#meta: Meta;
 	#writes: Promise<unknown> = Promise.resolve();
 
@@ -66,11 +74,14 @@ export class Replica {
 		this.#now = options.now ?? Date.now;
 		this.#invalidate = options.invalidate;
 		this.#channel = options.channel ?? null;
+		this.#retryMs = options.retryMs ?? 5_000;
 		this.mirror = Object.fromEntries(KINDS.map((k) => [k, new SvelteMap<string, Rec>()])) as {
 			[K in Kind]: SvelteMap<string, Rec>;
 		};
 		this.#channel?.addEventListener('message', (e: MessageEvent<Message>) => {
-			void this.#heard(e.data);
+			this.#heard(e.data).catch((err: unknown) => {
+				console.error('heimdall: reading what another tab wrote failed', err);
+			});
 		});
 	}
 
@@ -89,6 +100,8 @@ export class Replica {
 	}
 
 	close(): void {
+		this.#closed = true;
+		clearTimeout(this.#retry);
 		this.#channel?.close();
 		this.#store.close();
 	}
@@ -154,6 +167,24 @@ export class Replica {
 	}
 
 	/**
+	 * Called after anything about the stored data changes, in this tab or another: a write
+	 * landed, the server acknowledged ops, or a write failed. Returns an unsubscribe.
+	 */
+	onWrite(listener: () => void): () => void {
+		this.#writeListeners.add(listener);
+		return () => this.#writeListeners.delete(listener);
+	}
+
+	#wrote(): void {
+		for (const l of this.#writeListeners) l();
+	}
+
+	/** Local changes this device could not store; they are lost if the app closes now. */
+	get unsaved(): number {
+		return this.#unsaved.length;
+	}
+
+	/**
 	 * The tap path. Stamps and merges into the mirror synchronously, so views derived from
 	 * it update before the next paint; the IndexedDB transaction follows without being
 	 * awaited. IndexedDB runs readwrite transactions in the order they were created.
@@ -169,20 +200,32 @@ export class Replica {
 			if (this.#inScope(kind, next)) m.set(op.id, next);
 			else if (cur) m.delete(op.id);
 		}
-		this.#write(
-			this.#store.apply({ ops, enqueue: true, invalidate: this.#invalidate }).then((touched) => {
-				this.#after(touched, true);
-			})
-		);
+		this.#save(ops);
 		return ops;
 	}
 
-	#write(p: Promise<void>): void {
-		const settled = p.catch((e: unknown) => console.error('heimdall: write failed', e));
-		this.#writes = Promise.all([this.#writes, settled]);
+	/** Store local ops, along with any an earlier write left behind. */
+	#save(ops: readonly Op[]): void {
+		const batch = [...this.#unsaved, ...ops];
+		this.#unsaved = [];
+		clearTimeout(this.#retry);
+		const write = this.#store
+			.apply({ ops: batch, enqueue: true, invalidate: this.#invalidate })
+			.then(
+				(touched) => this.#after(touched, true),
+				(e: unknown) => {
+					console.error('heimdall: write failed', e);
+					this.#unsaved = [...batch, ...this.#unsaved];
+					clearTimeout(this.#retry);
+					if (!this.#closed) this.#retry = setTimeout(() => this.#save([]), this.#retryMs);
+					this.#wrote();
+				}
+			)
+			.catch((e: unknown) => console.error('heimdall: following up a write failed', e));
+		this.#writes = Promise.all([this.#writes, write]);
 	}
 
-	/** Resolves once every commit so far is durable. */
+	/** Resolves once every commit so far is durable, or was refused and counts as unsaved. */
 	flushed(): Promise<void> {
 		return this.#writes.then(() => undefined);
 	}
@@ -193,6 +236,7 @@ export class Replica {
 			touched: touched.map((t) => [t.kind, t.next.id] as const),
 			outbox
 		} satisfies Message);
+		this.#wrote();
 		if (outbox) this.#notify();
 	}
 
@@ -207,6 +251,9 @@ export class Replica {
 			);
 		}
 		this.#meta = await this.#store.meta();
+		// An edit made here after seeing another tab's must sort after it.
+		if (this.#meta.maxHlc) this.#clock.observe(this.#meta.maxHlc);
+		this.#wrote();
 		if (msg.outbox) this.#notify();
 	}
 
@@ -223,7 +270,7 @@ export class Replica {
 
 	/** Drop ops from the outbox without sending them; the records keep their values. */
 	async forget(hlcs: readonly Hlc[]): Promise<void> {
-		await this.#store.apply({ ops: [], acked: hlcs });
+		this.#after(await this.#store.apply({ ops: [], acked: hlcs }), false);
 	}
 
 	/** Apply a pull response in one transaction, then reflect it in the mirror. */

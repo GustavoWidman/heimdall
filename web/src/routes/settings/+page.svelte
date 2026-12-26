@@ -29,10 +29,14 @@
 	const syncNow = $derived(Math.floor(app.now / 30_000) * 30_000);
 	const signedIn = $derived(app.sync.kind !== 'needs-login');
 	let signingOut = $state(false);
+	let signOutFailed = $state(false);
 	async function signOut() {
 		signingOut = true;
+		signOutFailed = false;
 		try {
 			await app.logout();
+		} catch {
+			signOutFailed = true;
 		} finally {
 			signingOut = false;
 		}
@@ -157,7 +161,11 @@
 					<span class="lamp" data-kind={app.sync.kind} aria-hidden="true"></span>
 					{signedIn ? 'sync is on' : 'this device only'}
 				</span>
-				<span class="hint" aria-live="polite">{syncLine(app.sync, syncNow)}</span>
+				<span class="hint" aria-live="polite"
+					>{signOutFailed
+						? 'still signed in: the server is out of reach.'
+						: syncLine(app.sync, syncNow)}</span
+				>
 			</span>
 			{#if signedIn}
 				<button class="btn quiet" onclick={signOut} disabled={signingOut}>

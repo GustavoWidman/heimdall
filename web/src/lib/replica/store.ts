@@ -53,14 +53,39 @@ function maxOf(a: Hlc | null, b: Hlc | null): Hlc | null {
 	return a === null ? b : b === null || a >= b ? a : b;
 }
 
-export class Store {
-	readonly #db: IDBDatabase;
+type Batch = {
+	readonly ops: readonly Op[];
+	readonly enqueue?: boolean;
+	readonly acked?: readonly Hlc[];
+	readonly dropOrphans?: readonly Hlc[];
+	readonly meta?: Partial<Pick<Meta, 'cursor' | 'epoch'>>;
+	readonly invalidate?: Invalidate;
+};
 
-	private constructor(db: IDBDatabase) {
+/** Errors of a connection the browser closed underneath the app, as iOS does in the background. */
+const LOST = new Set(['InvalidStateError', 'UnknownError', 'AbortError']);
+
+function isLost(e: unknown): boolean {
+	return LOST.has((e as { name?: string } | null)?.name ?? '');
+}
+
+export class Store {
+	#db: IDBDatabase;
+	readonly #connect: () => Promise<IDBDatabase>;
+	#reopening: Promise<void> | null = null;
+	#closed = false;
+
+	private constructor(db: IDBDatabase, connect: () => Promise<IDBDatabase>) {
 		this.#db = db;
+		this.#connect = connect;
 	}
 
 	static async open(name = 'heimdall', factory: IDBFactory = indexedDB): Promise<Store> {
+		const connect = () => Store.#connection(name, factory);
+		return new Store(await connect(), connect);
+	}
+
+	static async #connection(name: string, factory: IDBFactory): Promise<IDBDatabase> {
 		const req = factory.open(name, VERSION);
 		req.onupgradeneeded = () => {
 			const db = req.result;
@@ -74,16 +99,54 @@ export class Store {
 			db.createObjectStore('meta');
 			db.createObjectStore('dayAgg', { keyPath: 'day' });
 		};
-		return new Store(await done(req));
+		const db = await done(req);
+		// A newer build in another tab needs this connection gone before it can upgrade.
+		db.onversionchange = () => db.close();
+		return db;
 	}
 
 	close(): void {
+		this.#closed = true;
 		this.#db.close();
 	}
 
+	/**
+	 * Run one transaction. When the connection turns out to be lost, reopen it and run the
+	 * transaction once more: a transaction that failed left nothing behind.
+	 */
+	async #run<T>(
+		stores: string | string[],
+		mode: IDBTransactionMode,
+		work: (tx: IDBTransaction) => Promise<T>
+	): Promise<T> {
+		const db = this.#db;
+		try {
+			return await work(db.transaction(stores, mode));
+		} catch (e) {
+			if (this.#closed || !isLost(e)) throw e;
+			if (this.#db === db) await this.#reopen();
+			return work(this.#db.transaction(stores, mode));
+		}
+	}
+
+	#reopen(): Promise<void> {
+		this.#reopening ??= (async () => {
+			try {
+				this.#db.close();
+				this.#db = await this.#connect();
+				if (this.#closed) this.#db.close();
+			} finally {
+				this.#reopening = null;
+			}
+		})();
+		return this.#reopening;
+	}
+
 	async meta(): Promise<Meta> {
-		const tx = this.#db.transaction('meta', 'readonly');
-		return ((await done(tx.objectStore('meta').get(META_KEY))) as Meta | undefined) ?? EMPTY_META;
+		const row = await this.#run('meta', 'readonly', (tx) =>
+			done(tx.objectStore('meta').get(META_KEY) as IDBRequest<Meta | undefined>)
+		);
+		return row ?? EMPTY_META;
 	}
 
 	/** Records of one kind; all of them, or a key range, or an index range. */
@@ -91,37 +154,46 @@ export class Store {
 		kind: Kind,
 		range?: { readonly lo: IDBValidKey; readonly hi: IDBValidKey; readonly index?: boolean }
 	): Promise<Rec[]> {
-		const store = this.#db.transaction(kind, 'readonly').objectStore(kind);
-		if (!range) return done(store.getAll());
-		const keys = IDBKeyRange.bound(range.lo, range.hi, false, true);
-		const index = INDEXES[kind];
-		if (range.index && index) return done(store.index(index.field).getAll(keys));
-		return done(store.getAll(keys));
+		return this.#run(kind, 'readonly', (tx) => {
+			const store = tx.objectStore(kind);
+			if (!range) return done(store.getAll());
+			const keys = IDBKeyRange.bound(range.lo, range.hi, false, true);
+			const index = INDEXES[kind];
+			if (range.index && index) return done(store.index(index.field).getAll(keys));
+			return done(store.getAll(keys));
+		});
 	}
 
 	async get(kind: Kind, ids: readonly string[]): Promise<(Rec | undefined)[]> {
-		const store = this.#db.transaction(kind, 'readonly').objectStore(kind);
-		return Promise.all(ids.map((id) => done(store.get(id) as IDBRequest<Rec | undefined>)));
+		return this.#run(kind, 'readonly', (tx) =>
+			Promise.all(
+				ids.map((id) => done(tx.objectStore(kind).get(id) as IDBRequest<Rec | undefined>))
+			)
+		);
 	}
 
 	/** Unacknowledged ops, oldest clock first, so the server sees each replica's ops in order. */
 	async outbox(limit: number): Promise<Op[]> {
-		const tx = this.#db.transaction('outbox', 'readonly');
-		return done(tx.objectStore('outbox').getAll(null, limit));
+		return this.#run('outbox', 'readonly', (tx) =>
+			done(tx.objectStore('outbox').getAll(null, limit))
+		);
 	}
 
 	/** How many ops wait in the outbox. */
 	async waiting(): Promise<number> {
-		return done(this.#db.transaction('outbox', 'readonly').objectStore('outbox').count());
+		return this.#run('outbox', 'readonly', (tx) => done(tx.objectStore('outbox').count()));
 	}
 
 	async orphans(): Promise<Op[]> {
-		return done(this.#db.transaction('orphan', 'readonly').objectStore('orphan').getAll());
+		return this.#run('orphan', 'readonly', (tx) => done(tx.objectStore('orphan').getAll()));
 	}
 
 	async aggregates<T>(days: readonly string[]): Promise<(T | undefined)[]> {
-		const store = this.#db.transaction('dayAgg', 'readonly').objectStore('dayAgg');
-		return Promise.all(days.map((d) => done(store.get(d) as IDBRequest<T | undefined>)));
+		return this.#run('dayAgg', 'readonly', (tx) =>
+			Promise.all(
+				days.map((d) => done(tx.objectStore('dayAgg').get(d) as IDBRequest<T | undefined>))
+			)
+		);
 	}
 
 	/**
@@ -129,16 +201,17 @@ export class Store {
 	 * the rows may predate that write, and storing them would hide it.
 	 */
 	async putAggregates(rows: readonly { readonly day: string }[], gen: number): Promise<boolean> {
-		const tx = this.#db.transaction(['dayAgg', 'meta'], 'readwrite');
-		let stored = false;
-		const metaReq = tx.objectStore('meta').get(META_KEY) as IDBRequest<Meta | undefined>;
-		metaReq.onsuccess = () => {
-			if ((metaReq.result ?? EMPTY_META).aggGen !== gen) return;
-			for (const row of rows) tx.objectStore('dayAgg').put(row);
-			stored = true;
-		};
-		await finished(tx);
-		return stored;
+		return this.#run(['dayAgg', 'meta'], 'readwrite', async (tx) => {
+			let stored = false;
+			const metaReq = tx.objectStore('meta').get(META_KEY) as IDBRequest<Meta | undefined>;
+			metaReq.onsuccess = () => {
+				if ((metaReq.result ?? EMPTY_META).aggGen !== gen) return;
+				for (const row of rows) tx.objectStore('dayAgg').put(row);
+				stored = true;
+			};
+			await finished(tx);
+			return stored;
+		});
 	}
 
 	/**
@@ -147,15 +220,11 @@ export class Store {
 	 * rows the changes make stale, and move meta. It commits whole or not at all, so after a
 	 * crash the cursor has not moved and the next pull re-delivers ops that merge the same.
 	 */
-	async apply(batch: {
-		readonly ops: readonly Op[];
-		readonly enqueue?: boolean;
-		readonly acked?: readonly Hlc[];
-		readonly dropOrphans?: readonly Hlc[];
-		readonly meta?: Partial<Pick<Meta, 'cursor' | 'epoch'>>;
-		readonly invalidate?: Invalidate;
-	}): Promise<Touched[]> {
-		const tx = this.#db.transaction([...KINDS, ...BOOKKEEPING], 'readwrite');
+	apply(batch: Batch): Promise<Touched[]> {
+		return this.#run([...KINDS, ...BOOKKEEPING], 'readwrite', (tx) => Store.#apply(tx, batch));
+	}
+
+	static async #apply(tx: IDBTransaction, batch: Batch): Promise<Touched[]> {
 		const touched: Touched[] = [];
 		const agg = tx.objectStore('dayAgg');
 		const groups = new Map<string, { kind: Kind; id: string; ops: Op[] }>();
@@ -208,8 +277,11 @@ export class Store {
 	 * rebuilt as ops with their original clocks, and pull again from the start. The server
 	 * ignores clocks it already has, so this is safe to repeat.
 	 */
-	async reseed(epoch: string): Promise<void> {
-		const tx = this.#db.transaction([...KINDS, ...BOOKKEEPING], 'readwrite');
+	reseed(epoch: string): Promise<void> {
+		return this.#run([...KINDS, ...BOOKKEEPING], 'readwrite', (tx) => Store.#reseed(tx, epoch));
+	}
+
+	static async #reseed(tx: IDBTransaction, epoch: string): Promise<void> {
 		const outbox = tx.objectStore('outbox');
 		for (const kind of KINDS) {
 			const req = tx.objectStore(kind).getAll() as IDBRequest<Rec[]>;
