@@ -5,7 +5,7 @@
 	the same frame the track returns to zero, so nothing jumps.
 -->
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onDestroy, type Snippet } from 'svelte';
 	import type { DayKey } from '#lib/app/app.svelte.ts';
 	import { useCtx } from '#lib/ui/watch.svelte.ts';
 	import { addDays } from './period';
@@ -51,6 +51,9 @@
 
 	let track: HTMLElement;
 	let fallback: ReturnType<typeof setTimeout> | undefined;
+
+	// Leaving mid-slide leaves the step behind, rather than pulling the person back to it.
+	onDestroy(() => clearTimeout(fallback));
 
 	function finish(dir: -1 | 0 | 1) {
 		clearTimeout(fallback);

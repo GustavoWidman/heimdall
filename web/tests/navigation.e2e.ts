@@ -48,6 +48,26 @@ test('history steps a day at a time: a swipe on the phone, arrow keys on desktop
 	}
 });
 
+test('an arrow key pressed while history opens still steps', async ({ page, request, touch }) => {
+	test.skip(touch, 'a keyboard is a desktop thing');
+	await busyToday(history(10)).push(request);
+	await open(page, '/settings');
+	// Presses the key in the frame history first shows, before its address names a day.
+	await page.evaluate(() => {
+		new MutationObserver((_, seen) => {
+			if (!document.querySelector('h1')?.textContent?.includes('9 nov')) return;
+			seen.disconnect();
+			document.body.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+			);
+		}).observe(document.body, { childList: true, subtree: true, characterData: true });
+	});
+	await page.keyboard.press('h');
+	await expect(heading(page)).toHaveText('sun 8 nov');
+	await expect(page).toHaveURL(new RegExp(`/history/${addDays(TODAY, -2)}$`));
+	await page.waitForTimeout(800);
+});
+
 test('week, month, and year step back and open their days', async ({ page, request }) => {
 	await busyToday(history(60)).push(request);
 

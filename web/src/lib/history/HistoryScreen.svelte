@@ -32,6 +32,8 @@
 		if (asked !== day) void goto(at(day), { replace: true, reset: false });
 	});
 
+	// Until the address names the day, this screen is about to be replaced: a step then
+	// navigates at once, since a slide would go down with it.
 	let pager: DayPager | undefined = $state();
 	let picker: HTMLInputElement | undefined = $state();
 
@@ -60,7 +62,7 @@
 	prev={at(addDays(day, -1))}
 	next={day < today ? at(addDays(day, 1)) : null}
 	noun="day"
-	onstep={(dir) => pager?.step(dir)}
+	onstep={asked === day ? (dir) => pager?.step(dir) : undefined}
 >
 	{#snippet kicker()}
 		<a href={resolve('/week/[key]', { key: weekOf(day).from })}>week {isoWeek(day)}</a>
