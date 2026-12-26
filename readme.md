@@ -256,7 +256,7 @@ it on an empty one: each device notices and sends back what it has.
 .
 ├── .github/              # checks for every pull request, releases to the cache
 ├── contract/             # the wire format, read by the tests on both sides
-├── docs/                 # the pictures above
+├── docs/                 # the pictures above, and the card a link unfurls into
 ├── flake.nix             # the package, the module, the checks and a dev shell
 ├── nix/
 │   ├── package.nix       # the server and the web app, with their checks
