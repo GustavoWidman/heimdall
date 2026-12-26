@@ -3,8 +3,8 @@
 	the day re-derives from the corrected marks.
 -->
 <script lang="ts">
-	import { REASONS, type MarkId, type Reason } from '#lib/app/app.svelte.ts';
-	import { clock, MINUTE, minuteOfDay } from '#lib/ui/format.ts';
+	import { REASONS, withClock, type MarkId, type Reason } from '#lib/app/app.svelte.ts';
+	import { clock } from '#lib/ui/format.ts';
 	import { useCtx } from '#lib/ui/watch.svelte.ts';
 	import { describe } from './marks';
 
@@ -21,9 +21,8 @@
 
 	function retime() {
 		if (!mark) return;
-		const [h, m] = time.split(':').map(Number);
-		const delta = h * 60 + m - minuteOfDay(mark.at, zone);
-		app.do({ k: 'retime', mark: mark.id, at: (mark.at + delta * MINUTE) as typeof mark.at });
+		const at = withClock(mark.at, time, app.now, app.settings);
+		app.do({ k: 'retime', mark: mark.id, at });
 	}
 
 	// Moved to another day: it is no longer today's to fix.
