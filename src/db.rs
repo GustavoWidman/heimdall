@@ -8,8 +8,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::ApiError;
 
-/// Entry `n` (from 0) moves the schema from `user_version = n` to `n + 1`.
-const MIGRATIONS: &[&str] = &["
+/// Entry `n` (from 0) moves the schema from `user_version = n` to `n + 1`. Migrations only
+/// add, so an older 1.x server still opens a database a newer one has moved forward, and a
+/// deploy can be rolled back.
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE ops (
         seq INTEGER PRIMARY KEY,
         hlc TEXT UNIQUE NOT NULL,
@@ -22,9 +25,13 @@ const MIGRATIONS: &[&str] = &["
         last_seen_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE server (epoch TEXT NOT NULL) STRICT;
-"];
+",
+    "ALTER TABLE server ADD COLUMN password_digest BLOB;",
+];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long a session lives without being used: as long as its cookie.
+pub const SESSION_IDLE_DAYS: i64 = 400;
 
 /// One connection for the whole server. A single user sends a few requests a minute, and
 /// SQLite has one writer anyway, so a pool would only add a second way to get a connection.
@@ -176,6 +183,26 @@ pub fn touch_session(conn: &Connection, token_hash: &[u8]) -> rusqlite::Result<S
         params![token_hash, now],
     )?;
     Ok(Seen::Renewed)
+}
+
+/// Ends every session opened under another password, and those whose cookie has expired.
+/// A database that holds no digest keeps its sessions and takes this one as theirs.
+/// Returns how many sessions ended.
+pub fn settle_sessions(conn: &mut Connection, password_digest: &[u8]) -> rusqlite::Result<usize> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stored: Option<Vec<u8>> =
+        tx.query_row("SELECT password_digest FROM server", [], |row| row.get(0))?;
+    let ended = if stored.is_some_and(|digest| digest != password_digest) {
+        tx.execute("DELETE FROM sessions", [])?
+    } else {
+        tx.execute(
+            "DELETE FROM sessions WHERE last_seen_at < ?1",
+            [now_ms() - SESSION_IDLE_DAYS * DAY_MS],
+        )?
+    };
+    tx.execute("UPDATE server SET password_digest = ?1", [password_digest])?;
+    tx.commit()?;
+    Ok(ended)
 }
 
 pub fn delete_session(conn: &Connection, token_hash: &[u8]) -> rusqlite::Result<()> {

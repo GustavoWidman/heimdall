@@ -65,6 +65,18 @@ impl Server {
         Server { app, ..self }
     }
 
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("data/heimdall.db")).unwrap()
+    }
+
+    async fn session_status(&self, cookie: &str) -> StatusCode {
+        let request = Request::get("/api/session")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap();
+        self.send(request).await.status()
+    }
+
     async fn send(&self, request: Request<Body>) -> Response<Body> {
         self.app.clone().oneshot(request).await.unwrap()
     }
@@ -316,6 +328,136 @@ async fn epoch_is_stable_across_restarts_and_unique_per_data_dir() {
     assert_ne!(other.sync(&other_cookie, 0, &[]).await.epoch, before.epoch);
 }
 
+/// A database as heimdall 0.1 to 0.10 wrote it: the first schema, one op, one session.
+const FIRST_SCHEMA: &str = "
+    CREATE TABLE ops (
+        seq INTEGER PRIMARY KEY,
+        hlc TEXT UNIQUE NOT NULL,
+        body TEXT NOT NULL,
+        received_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE sessions (
+        token_hash BLOB PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE server (epoch TEXT NOT NULL) STRICT;
+    PRAGMA user_version = 1;
+    INSERT INTO server VALUES ('the-first-epoch');
+";
+
+#[tokio::test]
+async fn opens_a_database_of_the_first_schema_with_everything_in_it() {
+    let server = Server::new();
+    let data = server.root.path().join("data");
+    std::fs::remove_dir_all(&data).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    let db = server.database();
+    db.execute_batch(FIRST_SCHEMA).unwrap();
+    db.execute(
+        "INSERT INTO ops VALUES (7, ?1, ?2, 0)",
+        [format!("{:023}", 1), op(1)],
+    )
+    .unwrap();
+    let now = crate::db::now_ms();
+    db.execute(
+        "INSERT INTO sessions VALUES (?1, ?2, ?2)",
+        rusqlite::params![crate::auth::hash_token("token"), now],
+    )
+    .unwrap();
+    drop(db);
+
+    let server = server.restart();
+    let cookie = "heimdall_session=token";
+    let pulled = server.sync(cookie, 0, &[]).await;
+    assert_eq!(pulled.epoch, "the-first-epoch");
+    assert_eq!(pulled.head, 7);
+    assert_eq!(pulled.ops[0].op.get(), op(1));
+
+    let server = server.restart();
+    assert_eq!(
+        server.session_status(cookie).await,
+        StatusCode::NO_CONTENT,
+        "a device signed in before the upgrade stays signed in"
+    );
+}
+
+/// What an older 1.x server reads and writes, run against the current schema.
+#[tokio::test]
+async fn the_first_schema_s_statements_still_work_on_the_current_one() {
+    let server = Server::new();
+    let db = server.database();
+    db.execute(
+        "INSERT OR IGNORE INTO ops (hlc, body, received_at) VALUES ('a', 'b', 0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions (token_hash, created_at, last_seen_at) VALUES (x'00', 0, 0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO server (epoch) SELECT 'x' WHERE NOT EXISTS (SELECT 1 FROM server)",
+        [],
+    )
+    .unwrap();
+    let rows: i64 = db
+        .query_row("SELECT COUNT(epoch) FROM server", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+async fn emptying_the_server_table_starts_a_new_epoch_and_keeps_the_rest() {
+    let server = Server::new();
+    let cookie = server.login().await;
+    let before = server.sync(&cookie, 0, &[&op(1)]).await;
+    server.database().execute("DELETE FROM server", []).unwrap();
+
+    let server = server.restart();
+    let after = server.sync(&cookie, 0, &[]).await;
+    assert_ne!(after.epoch, before.epoch);
+    assert_eq!(after.head, 1);
+}
+
+#[tokio::test]
+async fn a_new_password_ends_every_session() {
+    let server = Server::new();
+    let cookie = server.login().await;
+    let server = server.restart();
+    assert_eq!(server.session_status(&cookie).await, StatusCode::NO_CONTENT);
+
+    let mut phc = Vec::new();
+    hash_password("open sesame".as_bytes(), &mut phc).unwrap();
+    std::fs::write(server.root.path().join("hash"), phc).unwrap();
+    let server = server.restart();
+    assert_eq!(
+        server.session_status(&cookie).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        server.login_with("open sesame").await.status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_session_unused_for_longer_than_its_cookie_lives_is_dropped() {
+    let server = Server::new();
+    let (old, recent) = (server.login().await, server.login().await);
+    server
+        .database()
+        .execute(
+            "UPDATE sessions SET last_seen_at = last_seen_at - 401 * 86400000 WHERE token_hash = ?1",
+            [crate::auth::hash_token(old.split_once('=').unwrap().1)],
+        )
+        .unwrap();
+    let server = server.restart();
+    assert_eq!(server.session_status(&old).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(server.session_status(&recent).await, StatusCode::NO_CONTENT);
+}
+
 #[tokio::test]
 async fn login_sets_a_lax_secure_session_cookie() {
     let server = Server::new();
@@ -340,7 +482,7 @@ async fn a_session_first_used_on_a_new_day_gets_its_cookie_renewed() {
     assert_eq!(same_day.status(), StatusCode::OK);
     assert!(same_day.headers().get(header::SET_COOKIE).is_none());
 
-    let db = rusqlite::Connection::open(server.root.path().join("data/heimdall.db")).unwrap();
+    let db = server.database();
     db.execute(
         "UPDATE sessions SET last_seen_at = last_seen_at - 2 * 86400000",
         [],

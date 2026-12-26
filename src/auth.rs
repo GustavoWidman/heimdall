@@ -19,7 +19,7 @@ use crate::{ApiError, AppState, db};
 
 const COOKIE: &str = "heimdall_session";
 /// 400 days, the longest lifetime browsers accept for a cookie.
-const COOKIE_MAX_AGE_SECS: u64 = 34_560_000;
+const COOKIE_MAX_AGE_SECS: u64 = db::SESSION_IDLE_DAYS.unsigned_abs() * 24 * 60 * 60;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 pub struct Auth {
@@ -52,6 +52,12 @@ impl Auth {
             phc,
             throttle: Mutex::default(),
         })
+    }
+
+    /// Identifies the password sessions were opened under. The PHC string holds a random
+    /// salt, so hashing the same password again counts as a new one.
+    pub fn password_digest(&self) -> Vec<u8> {
+        Sha256::digest(self.phc.as_bytes()).to_vec()
     }
 }
 
@@ -180,7 +186,7 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// Only the hash is stored, so a copy of the database does not hold usable sessions.
-fn hash_token(token: &str) -> Vec<u8> {
+pub fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
