@@ -30,7 +30,7 @@
 			? [...agg.tasks]
 					.filter((t) => t.ms > 0 || t.ticks > 0)
 					.sort((a, b) => b.ms - a.ms || b.ticks - a.ticks)
-					.map((t) => ({ ...t, task: watch.task(t.task) }))
+					.map((t) => ({ ...t, id: t.task, task: watch.task(t.task) }))
 			: []
 	);
 	const most = $derived(Math.max(1, ...tasks.map((t) => t.ms)));
@@ -92,7 +92,7 @@
 					<section aria-label="by task">
 						<h2 class="label">by task</h2>
 						<ul class="tasks">
-							{#each tasks as t (t.task?.id ?? t.ms)}
+							{#each tasks as t (t.id)}
 								<li class="hue" style:--h={t.task?.hue ?? 0}>
 									<span class="name"><i></i>{t.task?.title ?? 'a removed task'}</span>
 									<span class="ms mono">{spent(t.ms)}</span>
@@ -100,12 +100,7 @@
 										><span style:transform="scaleX({t.ms / most})"></span></span
 									>
 									<span class="meta">
-										<Tally
-											count={t.ticks}
-											hue={t.task?.hue ?? 0}
-											seed={t.task?.id ?? ''}
-											live={false}
-										/>
+										<Tally count={t.ticks} hue={t.task?.hue ?? 0} seed={t.id} live={false} />
 										<span class="label">
 											{t.switchesIn}
 											{t.switchesIn === 1 ? 'switch' : 'switches'} in
