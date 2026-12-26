@@ -45,9 +45,10 @@
 	const dayHref = (d: DayKey) =>
 		d === todayKey ? resolve('/checkin') : resolve('/checkin/[day]', { day: d });
 
-	function set(key: CheckInKey, value: unknown) {
-		app.do({ k: 'checkIn', day, patch: { [key]: value } });
-	}
+	/** Bound to its day, so an answer finished after moving on still lands where it was given. */
+	const setter = (on: DayKey, key: CheckInKey) => (value: unknown) => {
+		app.do({ k: 'checkIn', day: on, patch: { [key]: value } });
+	};
 </script>
 
 <svelte:head><title>check-in · {dayLabel(day)} · heimdall</title></svelte:head>
@@ -86,13 +87,13 @@
 	{#if checkIn}
 		<div class="cols">
 			<section class="core" aria-label="the day">
-				{#each SECTIONS.shown as key (key)}
+				{#each SECTIONS.shown as key (`${day} ${key}`)}
 					<Field
 						{key}
 						def={CHECKIN_FIELDS[key]}
 						value={checkIn[key]}
 						today={isToday}
-						onset={(v) => set(key, v)}
+						onset={setter(day, key)}
 					/>
 				{/each}
 			</section>
@@ -114,13 +115,13 @@
 				</button>
 				{#if moreOpen}
 					<div id="checkin-more" transition:slide={{ duration: 260 }}>
-						{#each SECTIONS.more as key (key)}
+						{#each SECTIONS.more as key (`${day} ${key}`)}
 							<Field
 								{key}
 								def={CHECKIN_FIELDS[key]}
 								value={checkIn[key]}
 								today={isToday}
-								onset={(v) => set(key, v)}
+								onset={setter(day, key)}
 							/>
 						{/each}
 					</div>
