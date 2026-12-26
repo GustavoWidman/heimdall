@@ -118,6 +118,38 @@
         dontFixup = true;
       };
 
+      # What the web app's checks need beyond the app itself.
+      webTooling = [
+        ../web/.prettierignore
+        ../web/perf-budget.json
+        ../web/playwright.config.ts
+        ../web/prettier.config.js
+        ../web/scripts
+        ../web/tests
+      ];
+
+      # Runs `script` in web/ with its dependencies installed.
+      webCheck =
+        name: extra: script:
+        bunLib.mkDerivation {
+          pname = "heimdall-web-${name}";
+          inherit (web) version bunDeps dontRunLifecycleScripts;
+          src = lib.fileset.toSource {
+            inherit root;
+            fileset = lib.fileset.unions (webFiles ++ extra);
+          };
+          sourceRoot = "source/web";
+
+          buildPhase = ''
+            runHook preBuild
+            ${script}
+            runHook postBuild
+          '';
+
+          installPhase = "touch $out";
+          dontFixup = true;
+        };
+
       # The server with --web-dir defaulting to the web app above. The flag and
       # HEIMDALL_WEB_DIR still override it. share/heimdall/heimdall.caddy serves the same
       # files from Caddy, which proxies only /api to the server.
@@ -178,52 +210,74 @@
             touch $out
           '';
 
-        # Type check and unit tests. The tests read contract/sync.json beside web/.
-        heimdall-web-test = bunLib.mkDerivation {
-          pname = "heimdall-web-test";
-          inherit (web) version bunDeps dontRunLifecycleScripts;
-          src = lib.fileset.toSource {
-            inherit root;
-            fileset = lib.fileset.unions ([ ../contract/sync.json ] ++ webFiles);
-          };
-          sourceRoot = "source/web";
+        # The workflows, their inline scripts, and the scripts they call.
+        heimdall-workflows =
+          pkgs.runCommand "heimdall-workflows"
+            {
+              nativeBuildInputs = [
+                pkgs.actionlint
+                pkgs.shellcheck
+              ];
+              src = ../.github;
+            }
+            ''
+              actionlint $src/workflows/*.yml
+              shellcheck $(grep -lE '^#!.*\bbash' $src/scripts/*)
+              touch $out
+            '';
 
-          buildPhase = ''
-            runHook preBuild
-            bun --bun run check
-            bun --bun run test:unit --run
-            runHook postBuild
-          '';
+        heimdall-nix-fmt = pkgs.runCommand "heimdall-nix-fmt" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+          nixfmt --check ${../flake.nix} ${./.}/*.nix
+          touch $out
+        '';
 
-          installPhase = "touch $out";
-          dontFixup = true;
-        };
+        # The unit tests read contract/sync.json beside web/.
+        heimdall-web-test = webCheck "test" [ ../contract/sync.json ] ''
+          bun --bun run test:unit --run
+        '';
+
+        # Types and formatting, the scripts and the browser tests included.
+        heimdall-web-lint = webCheck "lint" webTooling ''
+          bun --bun run check
+          bun --bun run lint
+        '';
 
         # Fails when a route's JS or CSS outgrows its line in web/perf-budget.json.
-        heimdall-web-budget = bunLib.mkDerivation {
-          pname = "heimdall-web-budget";
-          inherit (web) version bunDeps dontRunLifecycleScripts;
-          src = lib.fileset.toSource {
-            root = ../web;
-            fileset = lib.fileset.unions (
-              webFiles
-              ++ [
-                ../web/scripts/budget.ts
-                ../web/perf-budget.json
-              ]
-            );
-          };
-
-          buildPhase = ''
-            runHook preBuild
-            bun --bun run build
-            bun --bun scripts/budget.ts
-            runHook postBuild
-          '';
-
-          installPhase = "touch $out";
-          dontFixup = true;
-        };
+        heimdall-web-budget =
+          webCheck "budget"
+            [
+              ../web/scripts/budget.ts
+              ../web/perf-budget.json
+            ]
+            ''
+              bun --bun run build
+              bun --bun scripts/budget.ts
+            '';
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        # The app as it ships, in WebKit on a phone and Chromium on a desktop, against the
+        # release server.
+        heimdall-web-e2e =
+          let
+            browsers = pkgs.playwright-driver;
+            wanted = (lib.importJSON ../web/package.json).devDependencies."@playwright/test";
+          in
+          assert lib.assertMsg (wanted == browsers.version)
+            "web/package.json pins @playwright/test ${wanted}, but nixpkgs has the browsers of ${browsers.version}";
+          (webCheck "e2e" webTooling ''
+            cp -r ${web} build
+            chmod -R u+w build
+            export HOME=$TMPDIR
+            node node_modules/@playwright/test/cli.js test --workers=3
+          '').overrideAttrs
+            (old: {
+              nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.nodejs ];
+              HEIMDALL_BIN = lib.getExe server;
+              PLAYWRIGHT_BROWSERS_PATH = browsers.browsers;
+              PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1";
+              # WebKit opens no page without an EGL display, and the sandbox has no driver.
+              __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+            });
       };
     };
 }
