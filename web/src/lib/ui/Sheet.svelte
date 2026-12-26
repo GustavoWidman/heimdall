@@ -14,11 +14,16 @@
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let closing = $state(false);
+	let close: ReturnType<typeof setTimeout> | undefined;
 	let mounted = $state(false);
 
 	$effect(() => {
 		if (!dialog) return;
-		if (open && !dialog.open) {
+		if (open && closing) {
+			// Opened again on its way out: stay, with the new content.
+			clearTimeout(close);
+			closing = false;
+		} else if (open && !dialog.open) {
 			mounted = true;
 			closing = false;
 			dialog.showModal();
@@ -31,7 +36,7 @@
 				mounted = false;
 			};
 			if (matchMedia('(prefers-reduced-motion: reduce)').matches) done();
-			else setTimeout(done, 220);
+			else close = setTimeout(done, 220);
 		}
 	});
 
