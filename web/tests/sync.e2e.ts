@@ -70,6 +70,33 @@ test.describe('without a network', () => {
 		await expect(chip, 'nothing to say once it is through').toBeHidden({ timeout: 6000 });
 	});
 
+	test('live updates come back after the server restarts behind a failing proxy', async ({
+		page,
+		device,
+		touch
+	}) => {
+		await planDay(page, ['shared work']);
+		const other = await device();
+		// The proxy answers 502 while the server is away, which ends an EventSource for good.
+		let away = true;
+		let refused = 0;
+		await other.route('**/api/live', async (r) => {
+			if (!away) return r.continue();
+			refused++;
+			await r.fulfill({ status: 502 });
+		});
+		await open(other);
+		await expect(row(other, 'shared work')).toBeVisible();
+		await expect.poll(() => refused).toBeGreaterThan(0);
+		away = false;
+		await other.waitForTimeout(2500);
+
+		await tap(row(page, 'shared work'), touch);
+		await expect(row(other, 'shared work')).toHaveAttribute('aria-pressed', 'true', {
+			timeout: 4000
+		});
+	});
+
 	test('the app opens offline from the service worker', async ({ page, touch }) => {
 		await planDay(page, ['offline first']);
 		await page.evaluate(async () => {
