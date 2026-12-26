@@ -152,7 +152,7 @@ heimdall needs https. browsers only let a page work offline over https (or on
 
 ```nix
 # flake.nix
-inputs.heimdall.url = "github:GustavoWidman/heimdall";
+inputs.heimdall.url = "github:GustavoWidman/heimdall/stable";
 ```
 
 ```nix
@@ -314,8 +314,8 @@ shows, past days too, and never the taps under them.
 the version lives in `Cargo.toml`, and a pull request has to raise it unless it's
 labeled `no-release`. once a new version lands on `main`, ci builds it for
 x86_64-linux, aarch64-linux and aarch64-darwin, pushes it to
-`https://cache.r3dlust.com` and tags the release. to download that build and skip
-compiling it:
+`https://cache.r3dlust.com`, tags the release and moves the `stable` branch to it. to
+download that build and skip compiling it, follow `stable` and use the cache:
 
 ```nix
 nix.settings = {
