@@ -186,7 +186,24 @@ fn web(web_dir: &Path) -> Router<AppState> {
         .nest_service("/_app", assets)
         .fallback_service(spa)
         .layer(middleware::from_fn(cache_control))
+        .layer(middleware::from_fn(security_headers))
         .layer(CompressionLayer::new())
+}
+
+/// The headers the bundled proxy configurations set, for a server reached directly or
+/// through any other proxy. Only on the web app: those proxies serve it from its files and
+/// pass /api through, where a second copy would double theirs.
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
 }
 
 /// Hashed build assets never change, so browsers keep them for a year. Everything else,
