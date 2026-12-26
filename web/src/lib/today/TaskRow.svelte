@@ -147,8 +147,8 @@
 				{#if task.status === 'done'}
 					<span class="tag">done</span>
 				{/if}
-				{#if juggled}<span class="jb">juggling</span>{/if}
 				{#if due}<span class:near={due.near}>{due.text}</span>{/if}
+				{#if juggled}<span class="jb">juggling</span>{/if}
 				{#if task.area}<span>{task.area}</span>{/if}
 				{#if task.longRunning}<span class="lt">long-term</span>{/if}
 				{#if task.deadline === null && !task.longRunning && task.status === 'active'}
