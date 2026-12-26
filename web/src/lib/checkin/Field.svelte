@@ -4,6 +4,7 @@
 	it is given; there is no save step.
 -->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import type { CheckInKey, FieldDef } from '#lib/app/app.svelte.ts';
 	import { haptic } from '#lib/ui/haptic.ts';
 	import { stepNumber } from './view';
@@ -40,24 +41,27 @@
 	}
 
 	let draft = $state('');
-	let typing = false;
+	/** Writes the draft where it was typed; null while nothing is unsaved. */
+	let write: typeof onset | null = null;
 	let pending: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => {
-		if (!typing) draft = typeof value === 'string' ? value : '';
+		if (!write) draft = typeof value === 'string' ? value : '';
 	});
 
 	function flush() {
 		clearTimeout(pending);
-		typing = false;
-		const next = draft.trim() ? draft : null;
-		if (next !== (value ?? null)) onset(next);
+		const save = write;
+		write = null;
+		save?.(draft.trim() ? draft : null);
 	}
 
 	function oninput() {
-		typing = true;
+		write ??= onset;
 		clearTimeout(pending);
 		pending = setTimeout(flush, 600);
 	}
+
+	onDestroy(flush);
 </script>
 
 <div class="q" class:answered>
