@@ -701,6 +701,23 @@ async fn deep_links_serve_the_spa_without_caching() {
 }
 
 #[tokio::test]
+async fn the_web_app_carries_security_headers_and_the_api_leaves_them_to_the_proxy() {
+    let server = Server::new();
+    for path in ["/", "/_app/immutable/x.js", "/_app/missing.js"] {
+        let response = server.get(path).await;
+        for (name, value) in [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ] {
+            assert_eq!(header_str(&response, name), Some(value), "{path}");
+        }
+    }
+    let api = server.get("/api/health").await;
+    assert_eq!(header_str(&api, header::X_FRAME_OPTIONS), None);
+}
+
+#[tokio::test]
 async fn the_spa_is_never_answered_as_unmodified() {
     let server = Server::new();
     let first = server.get("/").await;
