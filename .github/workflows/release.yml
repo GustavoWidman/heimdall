@@ -42,7 +42,7 @@ jobs:
           fi
 
   # A pull request merged by rebase lands with the tree its check already ran on, so the
-  # release reuses that `nix flake check` (VM test and both systems included) instead of
+  # release reuses that `nix flake check` (VM test and every system included) instead of
   # repeating it. Any other push, or a failed lookup, runs the full check.
   checked:
     name: Find a passing check of this tree
@@ -77,6 +77,7 @@ jobs:
     name: Cache ${{ matrix.system }}
     needs: validate
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -101,6 +102,7 @@ jobs:
           nix_conf: |
             substituters = https://cache.nixos.org/ https://cache.r3dlust.com
             trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= cache.r3dlust.com-1:Wdkf9mes2ued0P7C7CL3Jax1b4KPuJwQpM3h4G/Z+yI=
+            max-jobs = auto
       - name: Configure the niks3 cache
         id: cache
         uses: Mic92/niks3-action@v1
