@@ -69,6 +69,43 @@ test('a forgotten tick slots into the day and counts', async ({ page, touch }) =
 	await expect(row(page, 'alpha')).toHaveAccessibleName(/ 2 ticks /);
 });
 
+test('a sheet opened again while it closes stays open', async ({ page, touch }) => {
+	await morning(page, touch);
+	const sheet = page.getByRole('dialog');
+	const forgot = page.getByRole('button', { name: 'forgot to tick?' });
+	await forgot.click();
+	await expect(sheet).toBeVisible();
+	await page.evaluate(() => {
+		const button = (name: string) =>
+			[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+		button('cancel').click();
+		setTimeout(() => button('forgot to tick?').click(), 60);
+	});
+	await page.waitForTimeout(500);
+	await expect(sheet).toBeVisible();
+	await sheet.getByRole('button', { name: 'cancel' }).click();
+	await expect(sheet).toBeHidden();
+	await forgot.click();
+	await expect(sheet).toBeVisible();
+});
+
+test.describe('after midnight', () => {
+	test.use({ startAt: at(TODAY, '23:30') });
+
+	test('a switch moved back across midnight stays in its day', async ({ page, touch }) => {
+		await planDay(page, ['late work', 'later work']);
+		await tap(row(page, 'late work'), touch);
+		await setClock(page, at(addDays(TODAY, 1), '00:20'));
+		await tap(row(page, 'later work'), touch);
+		await recent(page, '00:20').click();
+		const sheet = page.getByRole('dialog');
+		await sheet.getByLabel('when').fill('23:50');
+		await sheet.getByRole('button', { name: 'move' }).click();
+		await sheet.getByRole('button', { name: 'done' }).last().click();
+		await expect(recent(page, '23:50')).toContainText('later work');
+	});
+});
+
 test.describe('across the day start', () => {
 	test.use({ startAt: at(TODAY, '23:40') });
 

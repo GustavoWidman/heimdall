@@ -94,3 +94,21 @@ test('the summary line says a note was written without repeating the word', asyn
 	await expect(page.getByText(/note written/)).toBeVisible();
 	await expect(page.getByRole('main')).not.toContainText('note a note');
 });
+
+test('a note still being typed belongs to its day when the page moves on', async ({ page }) => {
+	const note = page.getByRole('textbox', { name: /anything else worth remembering/i });
+	await open(page, '/checkin');
+	await openMore(page);
+	await note.fill('about today');
+	// A click without focus moving first, as a tap on a link does on a phone.
+	await page
+		.getByRole('link', { name: /^the day before/ })
+		.evaluate((a) => (a as HTMLElement).click());
+	await expect(page.getByRole('heading', { name: 'how the day felt' })).toBeVisible();
+	await openMore(page);
+	await page.waitForTimeout(800);
+	await expect(note).toHaveValue('');
+	await page.getByRole('link', { name: /^the day after/ }).click();
+	await openMore(page);
+	await expect(note).toHaveValue('about today');
+});

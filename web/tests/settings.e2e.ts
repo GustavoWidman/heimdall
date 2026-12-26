@@ -83,6 +83,26 @@ test.describe('signed out', () => {
 		await expect(page.getByText('sync is on')).toBeVisible();
 	});
 
+	test('signing out with the server out of reach says it did not happen', async ({
+		page,
+		server
+	}) => {
+		await planDay(page, ['kept here']);
+		await open(page, '/settings');
+		await expect(page.getByText('sync is on')).toBeVisible();
+		await server.stop();
+		await page.getByRole('button', { name: 'sign out' }).click();
+		await expect(page.getByText('still signed in: the server is out of reach.')).toBeVisible();
+	});
+
+	test('a server that fails is not called a wrong password', async ({ page }) => {
+		await open(page, '/login');
+		await page.route('**/api/login', (r) => r.fulfill({ status: 502 }));
+		await page.getByLabel('password').fill(PASSWORD);
+		await page.getByRole('button', { name: 'sign in' }).click();
+		await expect(page.getByRole('alert')).toContainText('the server is out of reach');
+	});
+
 	test('the right password right after wrong ones is not called wrong', async ({ page }) => {
 		await open(page, '/login');
 		const password = page.getByLabel('password');
