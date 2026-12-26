@@ -3,8 +3,16 @@
 	gets its place on today's board, done and archive, and juggling without a long press.
 -->
 <script lang="ts">
-	import { AREA_MAX, area, type Instant, type Intent, type Task } from '#lib/app/app.svelte.ts';
-	import { HOUR, toLocalInput } from '#lib/ui/format.ts';
+	import {
+		AREA_MAX,
+		area,
+		fromLocalInput,
+		toLocalInput,
+		type Instant,
+		type Intent,
+		type Task
+	} from '#lib/app/app.svelte.ts';
+	import { HOUR } from '#lib/ui/format.ts';
 	import { freeHue, PALETTE } from '#lib/ui/hue.ts';
 	import { useCtx } from '#lib/ui/watch.svelte.ts';
 
@@ -34,7 +42,9 @@
 	let title = $state(start?.title ?? '');
 	let hue = $state<number>(start?.hue ?? freeHue(app.tasks));
 	let tag = $state<string>(start?.area ?? '');
-	let deadline = $state(start?.deadline != null ? toLocalInput(start.deadline) : '');
+	const zone = app.settings.timeZone;
+	const startDeadline = start?.deadline != null ? toLocalInput(start.deadline, zone) : '';
+	let deadline = $state(startDeadline);
 	let longRunning = $state(start?.longRunning ?? false);
 	let note = $state(start?.note ?? '');
 	let problem: { field: string; text: string } | null = $state(null);
@@ -46,10 +56,11 @@
 	);
 
 	function fields() {
-		const at = deadline ? new Date(deadline).getTime() : null;
 		return {
 			hue,
-			deadline: at === null || Number.isNaN(at) ? null : at,
+			// Untouched, it keeps the exact instant, which the minutes of the field may not name.
+			deadline:
+				deadline === startDeadline ? (start?.deadline ?? null) : fromLocalInput(deadline, zone),
 			longRunning,
 			note: note.trim() ? note : null,
 			area: tag
@@ -159,7 +170,7 @@
 				id="deadline"
 				type="button"
 				class="btn quiet add-deadline"
-				onclick={() => (deadline = toLocalInput(Math.ceil((app.now + HOUR) / HOUR) * HOUR))}
+				onclick={() => (deadline = toLocalInput(Math.ceil((app.now + HOUR) / HOUR) * HOUR, zone))}
 			>
 				no deadline · add one
 			</button>

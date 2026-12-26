@@ -61,7 +61,7 @@ export type {
 	TaskStatus
 } from '../domain/model';
 export { AREA_MAX, REASONS, area, dayKey } from '../domain/model';
-export { addDays } from '../domain/time';
+export { addDays, fromLocalInput, toLocalInput, withClock } from '../domain/time';
 export type {
 	Baseline,
 	DaySummary,

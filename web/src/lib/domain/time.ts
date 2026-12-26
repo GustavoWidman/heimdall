@@ -7,7 +7,8 @@ export type DayRange = {
 	readonly end: Instant;
 };
 
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -108,12 +109,12 @@ export function hourIn(at: Instant, range: DayRange, s: Settings): number {
 }
 
 /**
- * The instant at local `hour`:00 on `day`. When that wall time occurs twice (fall back)
+ * The instant at local wall time `minute` (from midnight) on the date `day`. When that wall time occurs twice (fall back)
  * this is the first occurrence; when it does not exist (spring forward) this is the
  * first instant after the gap.
  */
-function localToInstant(day: DayKey, hour: number, zone: TimeZone): Instant {
-	const target = utcMidnight(day) + hour * HOUR;
+function localToInstant(day: DayKey, minute: number, zone: TimeZone): Instant {
+	const target = utcMidnight(day) + minute * MINUTE;
 	const before = offsetAt(target - DAY, zone);
 	const after = offsetAt(target + DAY, zone);
 	let best: number | null = null;
@@ -133,12 +134,39 @@ export function rangeOf(day: DayKey, s: Settings): DayRange {
 		if (ranges.size > 4096) ranges.clear();
 		r = {
 			day,
-			start: localToInstant(day, s.dayStartHour, s.timeZone),
-			end: localToInstant(addDays(day, 1), s.dayStartHour, s.timeZone)
+			start: localToInstant(day, s.dayStartHour * 60, s.timeZone),
+			end: localToInstant(addDays(day, 1), s.dayStartHour * 60, s.timeZone)
 		};
 		ranges.set(key, r);
 	}
 	return r;
+}
+
+/**
+ * An instant moved to another clock time, `HH:MM`, keeping its seconds. It stays within its
+ * own day, so a switch from 00:30 set to 23:45 lands on the evening before. When that time
+ * is still ahead, the clock time is meant on the same date, in the day before.
+ */
+export function withClock(at: Instant, hhmm: string, now: Instant, s: Settings): Instant {
+	const [h, m] = hhmm.split(':').map(Number);
+	const day = dayOf(at, s);
+	const w = wall(at, s.timeZone);
+	const on = (date: DayKey) =>
+		(localToInstant(date, h * 60 + m, s.timeZone) + (at % MINUTE)) as Instant;
+	const within = on(h < s.dayStartHour ? addDays(day, 1) : day);
+	return within <= now ? within : on(keyOf(w.y, w.m, w.d));
+}
+
+/** The value of a datetime-local input, `YYYY-MM-DDTHH:MM`, for an instant in a zone. */
+export function toLocalInput(at: number, zone: TimeZone): string {
+	const w = wall(at, zone);
+	return `${keyOf(w.y, w.m, w.d)}T${pad(w.h, 2)}:${pad(w.mi, 2)}`;
+}
+
+/** The instant a datetime-local input's value names in a zone, or null when it names none. */
+export function fromLocalInput(value: string, zone: TimeZone): Instant | null {
+	const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(value);
+	return m ? localToInstant(m[1] as DayKey, Number(m[2]) * 60 + Number(m[3]), zone) : null;
 }
 
 /** Calendar arithmetic on the key. No time zone is involved. */

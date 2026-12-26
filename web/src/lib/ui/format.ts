@@ -107,10 +107,4 @@ export function deadlineLabel(deadline: number, now: number, zone: string): Dead
 	return { text: `due ${dayAndTime(deadline, zone, now)}`, near: false };
 }
 
-/** The local value of a datetime-local input for an instant, in the device zone. */
-export function toLocalInput(at: number): string {
-	const d = new Date(at - new Date(at).getTimezoneOffset() * MINUTE);
-	return d.toISOString().slice(0, 16);
-}
-
 export { HOUR, MINUTE };

@@ -5,12 +5,15 @@ import {
 	addDays,
 	dayOf,
 	daysBetween,
+	fromLocalInput,
 	hourIn,
 	localHour,
 	monthOf,
 	rangeOf,
+	toLocalInput,
 	weekday,
-	weekOf
+	weekOf,
+	withClock
 } from './time';
 
 const HOUR = 3_600_000;
@@ -150,5 +153,49 @@ describe('calendar helpers', () => {
 			'2027-01-01',
 			'2027-01-02'
 		]);
+	});
+});
+
+describe('withClock', () => {
+	const now = at('2026-11-10T12:00:00-03:00');
+	const moved = (from: string, to: string, seen = now) =>
+		withClock(at(`${from}-03:00`), to, seen, saoPaulo);
+
+	it('moves within the date and keeps the seconds', () => {
+		expect(moved('2026-11-10T10:00:42', '09:20')).toBe(at('2026-11-10T09:20:42-03:00'));
+	});
+
+	it('crosses midnight inside one day, both ways', () => {
+		expect(moved('2026-11-10T00:30:00', '23:45')).toBe(at('2026-11-09T23:45:00-03:00'));
+		expect(moved('2026-11-09T23:50:00', '00:10')).toBe(at('2026-11-10T00:10:00-03:00'));
+	});
+
+	it('goes to the day before when the time in this day is still ahead', () => {
+		expect(moved('2026-11-10T10:00:00', '03:00')).toBe(at('2026-11-10T03:00:00-03:00'));
+	});
+});
+
+describe('datetime-local values', () => {
+	it('are read and written in the given zone, not the device’s', () => {
+		const deadline = at('2026-11-10T18:30:00Z');
+		expect(toLocalInput(deadline, saoPaulo.timeZone)).toBe('2026-11-10T15:30');
+		expect(toLocalInput(deadline, berlin.timeZone)).toBe('2026-11-10T19:30');
+		expect(fromLocalInput('2026-11-10T19:30', berlin.timeZone)).toBe(deadline);
+		expect(fromLocalInput('', berlin.timeZone)).toBeNull();
+	});
+
+	it('survive a round trip in every zone away from clock changes', () => {
+		fc.assert(
+			fc.property(
+				fc.integer({ min: 0, max: 365 * 24 * 60 }),
+				fc.constantFrom(saoPaulo, newYork, berlin),
+				(minutes, s) => {
+					const t = at('2026-01-01T00:00:00Z') + minutes * 60_000;
+					const back = fromLocalInput(toLocalInput(t, s.timeZone), s.timeZone)!;
+					// The hour that repeats when clocks go back names its first pass.
+					expect([0, HOUR]).toContain(t - back);
+				}
+			)
+		);
 	});
 });
