@@ -170,7 +170,7 @@
 
 <section class="ribbon" aria-label={now === null ? 'the day' : 'the day so far'}>
 	<div class="top">
-		<span class="label">bifröst · <b>{label}</b></span>
+		<span class="label name">bifröst · <b>{label}</b></span>
 		<span class="label">{meta}</span>
 	</div>
 	<div class="track">
@@ -224,8 +224,13 @@
 		display: flex;
 		align-items: baseline;
 		justify-content: space-between;
-		gap: 12px;
+		/* On a phone the figures take a line of their own rather than break in two. */
+		flex-wrap: wrap;
+		gap: 2px 12px;
 		margin-bottom: 8px;
+	}
+	.name {
+		white-space: nowrap;
 	}
 	.top b {
 		color: var(--ink-2);
