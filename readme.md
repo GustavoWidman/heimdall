@@ -237,6 +237,42 @@ end up the same whichever one comes back first.
 every device holds a copy of everything. if the server loses its database, start
 it on an empty one: each device notices and sends back what it has.
 
+## backups
+
+`sqlite3 heimdall.db ".backup copy.db"` copies the database while the server runs.
+to go back to a copy, stop the server and, in the data directory:
+
+```bash
+rm -f heimdall.db-wal heimdall.db-shm
+cp copy.db heimdall.db
+sqlite3 heimdall.db "delete from server"
+```
+
+that last line makes the server introduce itself as a new one when it starts. each
+device then sends back everything it holds, so what happened after the copy was
+made isn't lost as long as one device saw it. you stay signed in on the devices
+the copy knows.
+
+changing the password signs out every device. their unsent taps wait until you
+sign in again.
+
+## what stays put
+
+through every 1.x release:
+
+- **your data.** a new server opens the database of any older one, back to 0.1,
+  and an older 1.x server opens a newer one's, so an upgrade can be undone. what a
+  browser holds is carried along the same way.
+- **the sync format.** `contract/sync.json` describes it and the tests on both
+  sides read it. a phone that hasn't reloaded into the new build yet keeps
+  syncing.
+- **the export.** `version` stays 1. fields may be added.
+- **the setup.** the module's options, the flags and their environment variables
+  keep their names and meaning.
+
+how a day is counted can still get better. that changes the numbers a screen
+shows, past days too, and never the taps under them.
+
 ## sharp edges
 
 - **it's for one person.** there's one password and one set of days. a second
@@ -247,8 +283,8 @@ it on an empty one: each device notices and sends back what it has.
   is shared, so somebody guessing at your server slows down your own sign-in too.
   devices already signed in don't notice.
 - **the export is for reading.** settings has a button that saves everything as
-  one json file, but nothing imports it. for a backup, copy the database:
-  `sqlite3 heimdall.db ".backup copy.db"`.
+  one json file, but nothing imports it. for a backup, [copy the
+  database](#backups).
 
 ## file structure
 
@@ -302,7 +338,7 @@ e2e                  # the app on a phone (webkit) and a desktop (chromium)
 perf                 # load, tap and render times of the production build
 pictures             # takes the pictures in this readme again
 lock-web             # after changing web/bun.lock
-nix flake check      # every test but e2e, clippy, types, size budgets and the vm
+nix flake check      # everything, and on x86_64-linux the browsers and a vm as well
 ```
 
 for the web app alone, `bun run dev` in `web/` is enough. it has no server to

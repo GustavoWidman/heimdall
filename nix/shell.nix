@@ -71,8 +71,8 @@
           {
             name = "e2e";
             help = "build the server and the web app, then run the end-to-end suite on a phone and a desktop";
-            # Playwright downloads its own browsers on first use; the suite stays out of
-            # `nix flake check`, whose sandbox has none.
+            # Playwright downloads its own browsers on first use, so this also runs where
+            # nixpkgs has none. checks.heimdall-web-e2e is the same suite on Linux.
             command = ''
               set -eu
               cd "$PRJ_ROOT"
