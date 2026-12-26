@@ -29,6 +29,20 @@
             '';
           }
           {
+            name = "pictures";
+            help = "build the server and the web app, then take the readme's pictures again";
+            command = ''
+              set -eu
+              cd "$PRJ_ROOT"
+              cargo build --release
+              cd web
+              bun install --frozen-lockfile
+              bun run build
+              bunx playwright install chromium
+              bun scripts/pictures.ts
+            '';
+          }
+          {
             name = "perf";
             help = "build the release server and the web app, then run web/scripts/perf.ts with the given flags";
             command = ''
