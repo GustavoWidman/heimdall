@@ -131,6 +131,10 @@ fn app(config: &ServeConfig) -> eyre::Result<Router> {
     let db = db::Db::open(&config.data_dir)
         .wrap_err_with(|| format!("opening the database in {}", config.data_dir.display()))?;
     let auth = auth::Auth::load(&config.password_hash_file)?;
+    let ended = db.with(|conn| db::settle_sessions(conn, &auth.password_digest()))?;
+    if ended > 0 {
+        tracing::info!("ended {ended} sessions: the password changed, or they sat unused");
+    }
     let head = db.with(|conn| db::head(conn))?;
     let state = AppState {
         db,
