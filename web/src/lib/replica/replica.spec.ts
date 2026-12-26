@@ -170,4 +170,95 @@ describe('tabs on one device', () => {
 		one.close();
 		two.close();
 	});
+
+	it('stamps an edit after everything another tab was seen to write', async () => {
+		const name = fresh();
+		const ahead = await openDay(name, { channel: new BroadcastChannel(name), now: () => 9_000 });
+		const behind = await openDay(name, { channel: new BroadcastChannel(name), now: () => 5_000 });
+		const heard = new Promise<void>((resolve) => behind.onChange(resolve));
+		const [seen] = ahead.commit([markChange(notebookMarks[0])]);
+		await heard;
+		const [edit] = behind.commit([
+			{ kind: 'mark', id: notebookMarks[0].id, set: { reason: 'urge' } }
+		]);
+		expect(edit.hlc > seen.hlc).toBe(true);
+		expect(marksOf(behind)[0].reason).toBe('urge');
+		await behind.flushed();
+		ahead.close();
+		behind.close();
+	});
+});
+
+describe('storage that fails', () => {
+	/** An IDBFactory that hands out its connections and can refuse every transaction. */
+	function unreliable() {
+		const connections: IDBDatabase[] = [];
+		const state = { full: false };
+		const factory = {
+			open(name: string, version: number) {
+				const req = indexedDB.open(name, version);
+				req.addEventListener('success', () => {
+					const db = req.result;
+					const begin = db.transaction.bind(db);
+					db.transaction = (...args: Parameters<typeof begin>) => {
+						if (state.full && args[1] === 'readwrite') {
+							throw new DOMException('no space', 'QuotaExceededError');
+						}
+						return begin(...args);
+					};
+					connections.push(db);
+				});
+				return req;
+			}
+		} as IDBFactory;
+		return { factory, connections, state };
+	}
+
+	it('reopens a connection the browser closed and keeps every write', async () => {
+		const name = fresh();
+		const { factory, connections } = unreliable();
+		const r = await openDay(name, { factory });
+		connections[0].close();
+		r.commit([markChange(notebookMarks[0])]);
+		r.commit([markChange(notebookMarks[1])]);
+		await r.flushed();
+		expect(r.unsaved).toBe(0);
+		expect(connections).toHaveLength(2);
+		expect(await r.pending(10)).toHaveLength(2);
+		r.close();
+	});
+
+	it('keeps refused writes, says so, and saves them once there is room', async () => {
+		const name = fresh();
+		const { factory, state } = unreliable();
+		const r = await openDay(name, { factory, retryMs: 5 });
+		const counts: number[] = [];
+		r.onWrite(() => counts.push(r.unsaved));
+		state.full = true;
+		r.commit([markChange(notebookMarks[0])]);
+		await r.flushed();
+		r.commit([markChange(notebookMarks[1])]);
+		await r.flushed();
+		expect(counts.slice(0, 2)).toEqual([1, 2]);
+		expect(marksOf(r)).toHaveLength(2);
+
+		state.full = false;
+		await expect.poll(() => r.unsaved).toBe(0);
+		await r.flushed();
+		expect(await r.pending(10)).toHaveLength(2);
+		r.close();
+	});
+
+	it('lets a newer build upgrade the database while this one is open', async () => {
+		const name = fresh();
+		const r = await openDay(name);
+		const req = indexedDB.open(name, 2);
+		await new Promise<void>((resolve, reject) => {
+			req.onsuccess = () => resolve();
+			req.onblocked = () => reject(new Error('blocked'));
+		});
+		expect(req.result.version).toBe(2);
+		req.result.close();
+		r.close();
+	});
 });

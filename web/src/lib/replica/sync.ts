@@ -32,10 +32,13 @@ export type SyncReplica = {
 	onChange(listener: () => void): () => void;
 };
 
+/** The part of EventSource the loop uses. `readyState` 2 is closed for good. */
 type LiveSource = {
-	addEventListener(type: 'head', listener: (e: MessageEvent<string>) => void): void;
+	readonly readyState: number;
+	addEventListener(type: 'head' | 'error', listener: (e: MessageEvent<string>) => void): void;
 	close(): void;
 };
+const LIVE_CLOSED = 2;
 
 export type SyncEnv = {
 	readonly fetch: typeof fetch;
@@ -48,6 +51,8 @@ export type SyncEnv = {
 	readonly live?: ((url: string) => LiveSource) | null;
 	/** Elects one syncing tab per device. Null to sync in every context. */
 	readonly locks?: LockManager | null;
+	/** Tells this device's other tabs of a sign-in, so the syncing one resumes. */
+	readonly session?: BroadcastChannel | null;
 	/** Where to listen for `online` and `visibilitychange`. */
 	readonly events?: EventTarget | null;
 	readonly isVisible?: () => boolean;
@@ -90,12 +95,15 @@ export class Sync {
 	readonly #env: SyncEnv;
 	readonly #base: string;
 	readonly #now: () => number;
+	readonly #schedule: (run: () => void, ms: number) => () => void;
 	#status: SyncStatus = { kind: 'idle', lastOk: null };
 	#running: Promise<void> | null = null;
 	#again = false;
 	#attempt = 0;
 	#cancelRetry: (() => void) | null = null;
 	#live: LiveSource | null = null;
+	#liveAttempt = 0;
+	#cancelReopen: (() => void) | null = null;
 	#stopped = false;
 	#cleanup: (() => void)[] = [];
 
@@ -104,6 +112,7 @@ export class Sync {
 		this.#env = env;
 		this.#base = env.base ?? '';
 		this.#now = env.now ?? Date.now;
+		this.#schedule = env.schedule ?? defaultSchedule;
 	}
 
 	get status(): SyncStatus {
@@ -133,6 +142,12 @@ export class Sync {
 					events.removeEventListener('visibilitychange', onVisible);
 				});
 			}
+			const session = this.#env.session;
+			if (session) {
+				const onSignedIn = () => this.#signedIn();
+				session.addEventListener('message', onSignedIn);
+				this.#cleanup.push(() => session.removeEventListener('message', onSignedIn));
+			}
 			this.wake();
 		};
 		const locks = this.#env.locks;
@@ -146,8 +161,7 @@ export class Sync {
 	stop(): void {
 		this.#stopped = true;
 		this.#cancelRetry?.();
-		this.#live?.close();
-		this.#live = null;
+		this.#closeLive();
 		for (const c of this.#cleanup.splice(0)) c();
 	}
 
@@ -166,6 +180,11 @@ export class Sync {
 					this.#again = false;
 					await this.#rounds();
 				} while (this.#again && this.#status.kind === 'idle');
+			} catch (e) {
+				// The device's own storage failed, not the network. Nothing is lost: the outbox
+				// and the cursor move only in transactions that commit.
+				console.error('heimdall: a sync round failed', e);
+				if (!this.#stopped) this.#retry();
 			} finally {
 				this.#running = null;
 			}
@@ -183,23 +202,54 @@ export class Sync {
 		if (res.status === 429) {
 			return { k: 'wait', seconds: Number(res.headers.get('retry-after')) || 1 };
 		}
-		if (res.status !== 204) return { k: 'wrong' };
+		if (res.status === 401) return { k: 'wrong' };
+		if (res.status !== 204) throw new Error(`the server answered ${res.status} to a sign-in`);
+		this.#env.session?.postMessage('signed-in');
 		this.#set({ kind: 'idle', lastOk: null });
 		void this.wake();
 		return { k: 'ok' };
 	}
 
+	#signedIn(): void {
+		if (this.#status.kind !== 'needs-login') return;
+		this.#set({ kind: 'idle', lastOk: null });
+		void this.wake();
+	}
+
 	#retry(): void {
-		const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** this.#attempt++);
-		const ms = ceiling * (0.5 + 0.5 * (this.#env.random ?? Math.random)());
+		const ms = this.#backoff(this.#attempt++);
 		this.#set({ kind: 'offline', retryAt: this.#now() + ms });
-		this.#cancelRetry = (this.#env.schedule ?? defaultSchedule)(() => void this.wake(), ms);
+		this.#cancelRetry = this.#schedule(() => void this.wake(), ms);
+	}
+
+	#backoff(attempt: number): number {
+		const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt);
+		return ceiling * (0.5 + 0.5 * (this.#env.random ?? Math.random)());
+	}
+
+	#closeLive(): void {
+		this.#cancelReopen?.();
+		this.#cancelReopen = null;
+		this.#live?.close();
+		this.#live = null;
 	}
 
 	#openLive(): void {
 		if (this.#live || !this.#env.live) return;
-		this.#live = this.#env.live(`${this.#base}/api/live`);
-		this.#live.addEventListener('head', (e) => {
+		this.#cancelReopen?.();
+		const live = this.#env.live(`${this.#base}/api/live`);
+		this.#live = live;
+		// A dropped connection reopens by itself. An answer other than 200, such as a proxy's
+		// 502 while the server restarts, closes the stream for good. A later sync opens a
+		// new one, after a wait that grows while the server refuses.
+		live.addEventListener('error', () => {
+			if (this.#live !== live || live.readyState !== LIVE_CLOSED) return;
+			this.#closeLive();
+			const ms = this.#backoff(this.#liveAttempt++);
+			this.#cancelReopen = this.#schedule(() => void this.wake(), ms);
+		});
+		live.addEventListener('head', (e) => {
+			this.#liveAttempt = 0;
 			try {
 				const { head } = JSON.parse(e.data) as { head: unknown };
 				if (typeof head === 'number' && head > this.#replica.cursor.seq) void this.wake();
@@ -232,8 +282,7 @@ export class Sync {
 				return this.#retry();
 			}
 			if (res.status === 401) {
-				this.#live?.close();
-				this.#live = null;
+				this.#closeLive();
 				return this.#set({ kind: 'needs-login' });
 			}
 			if (res.status === 400) {
@@ -247,8 +296,10 @@ export class Sync {
 			const body = res.ok ? parseResponse(await res.json().catch(() => null)) : null;
 			if (!body) return this.#retry();
 
+			// A server behind this device's cursor came back from a backup, with or without a
+			// new epoch. What it lost is still here.
 			const { epoch } = this.#replica.cursor;
-			if (epoch !== null && body.epoch !== epoch) {
+			if ((epoch !== null && body.epoch !== epoch) || body.head < after) {
 				await this.#replica.reseed(body.epoch);
 				continue;
 			}

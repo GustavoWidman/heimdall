@@ -235,7 +235,13 @@ describe('the sync loop', () => {
 		await replica.loadAll('mark');
 		const sync = new Sync(replica, {
 			fetch: server.fetch,
-			live: () => ({ addEventListener: (_t, l) => (onHead = l), close: () => {} })
+			live: () => ({
+				readyState: 1,
+				addEventListener: (t, l) => {
+					if (t === 'head') onHead = l;
+				},
+				close: () => {}
+			})
 		});
 		await sync.wake();
 		expect(onHead).not.toBeNull();
@@ -248,5 +254,118 @@ describe('the sync loop', () => {
 		onHead!(new MessageEvent('head', { data: JSON.stringify({ head: 1 }) }));
 		await sync.wake();
 		expect(markIds(replica)).toEqual(['m_live']);
+	});
+});
+
+describe('when things around the loop break', () => {
+	it('opens a new live stream after the server refused one for good', async () => {
+		const server = new FakeServer();
+		const streams: { state: number; on: Map<string, (e: MessageEvent<string>) => void> }[] = [];
+		const waits: { run: () => void; ms: number }[] = [];
+		const replica = await Replica.open({ name: `sync-live-${Math.random()}` });
+		const sync = new Sync(replica, {
+			fetch: server.fetch,
+			random: () => 1,
+			schedule: (run, ms) => {
+				waits.push({ run, ms });
+				return () => {};
+			},
+			live: () => {
+				const s = { state: 1, on: new Map() };
+				streams.push(s);
+				return {
+					get readyState() {
+						return s.state;
+					},
+					addEventListener: (t, l) => s.on.set(t, l),
+					close: () => (s.state = 2)
+				};
+			}
+		});
+		const fail = (state: number) => {
+			streams.at(-1)!.state = state;
+			streams.at(-1)!.on.get('error')!(new MessageEvent('error'));
+		};
+		await sync.wake();
+		fail(0);
+		expect(waits, 'a dropped connection reopens by itself').toHaveLength(0);
+
+		for (const ms of [1000, 2000, 4000]) {
+			fail(2);
+			expect(waits.at(-1)!.ms).toBe(ms);
+			waits.at(-1)!.run();
+			await sync.wake();
+		}
+		expect(streams).toHaveLength(4);
+		expect(sync.status.kind).toBe('idle');
+
+		streams.at(-1)!.on.get('head')!(new MessageEvent('head', { data: '{"head":0}' }));
+		fail(2);
+		expect(waits.at(-1)!.ms, 'an answered stream starts the waits over').toBe(1000);
+		sync.stop();
+	});
+
+	it('sends back what a server restored from a backup lost, under the same epoch', async () => {
+		const server = new FakeServer();
+		const phone = await device(server);
+		phone.replica.commit([tap('m_1', 't_a', 1000), tap('m_2', 't_b', 2000)]);
+		phone.replica.commit([tap('m_3', 't_a', 3000)]);
+		await phone.replica.flushed();
+		await phone.sync.wake();
+		const before = server.hlcs().sort();
+
+		const { epoch } = server;
+		server.restore(1);
+		server.epoch = epoch;
+		await phone.sync.wake();
+		expect(server.hlcs().sort()).toEqual(before);
+		expect(phone.replica.cursor).toEqual({ epoch, seq: 3 });
+	});
+
+	it('tries again after the device’s own storage fails a round', async () => {
+		const server = new FakeServer();
+		const phone = await device(server);
+		phone.replica.commit([tap('m_1', 't_a', 1000)]);
+		await phone.replica.flushed();
+		const { pending } = phone.replica;
+		phone.replica.pending = () => Promise.reject(new Error('storage failed'));
+		await phone.sync.wake();
+		expect(phone.sync.status.kind).toBe('offline');
+		expect(phone.retries).toHaveLength(1);
+
+		phone.replica.pending = pending;
+		phone.retries[0]();
+		await phone.sync.wake();
+		expect(server.rows).toHaveLength(1);
+		expect(phone.sync.status.kind).toBe('idle');
+	});
+
+	it('does not call a failing server a wrong password', async () => {
+		const server = new FakeServer();
+		const phone = await device(server);
+		const sync = new Sync(phone.replica, {
+			fetch: async () => new Response(null, { status: 502 })
+		});
+		await expect(sync.login('hunter2')).rejects.toThrow('502');
+	});
+
+	it('resumes the syncing tab when another tab signs in', async () => {
+		const server = new FakeServer();
+		server.authed = false;
+		const name = `session-${Math.random()}`;
+		const tab = async () => {
+			const replica = await Replica.open({ name });
+			const session = new BroadcastChannel(name);
+			const sync = new Sync(replica, { fetch: server.fetch, session });
+			return { sync, close: () => (sync.stop(), session.close()) };
+		};
+		const lead = await tab();
+		const other = await tab();
+		lead.sync.start();
+		await expect.poll(() => lead.sync.status.kind).toBe('needs-login');
+		await other.sync.login('hunter2');
+		await expect.poll(() => lead.sync.status.kind).toBe('idle');
+		lead.close();
+		other.close();
 	});
 });
